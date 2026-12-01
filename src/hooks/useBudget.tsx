@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useMemo } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   BudgetProject,
   BudgetStage,
@@ -9,6 +9,7 @@ import {
   AbcItem,
   DisbursementSchedule,
 } from '@/types/budget';
+import { supabase } from '@/integrations/supabase/client';
 import { SINAPI_DATABASE } from '@/data/sinapiDatabase';
 import { toast } from 'sonner';
 
@@ -40,6 +41,8 @@ interface BudgetContextType {
   setActiveProjectId: (id: string) => void;
   viewMode: 'cost' | 'selling';
   setViewMode: (mode: 'cost' | 'selling') => void;
+  isCloudLoaded: boolean;
+  syncStatus: 'idle' | 'syncing' | 'synced' | 'error';
 
   // Cálculos consolidados
   bdiRate: number;
@@ -98,7 +101,92 @@ interface BudgetContextType {
 }
 
 const STORAGE_KEY = 'buddy_orcamentos_v3';
+const STORAGE_BACKUP_KEY = 'buddy_orcamentos_v3_backup_pre_cloud';
+const SYNCED_IDS_KEY = 'buddy_orcamentos_synced_ids_v1';
+const DELETED_IDS_KEY = 'buddy_orcamentos_deleted_ids_v1';
 const ACTIVE_PROJ_KEY = 'buddy_orcamento_active_id';
+
+const budgetsTable = () => (supabase as any).from('budgets');
+
+function countBudgetItems(b: BudgetProject): number {
+  return (b.stages || []).reduce((acc, st) => acc + getStageItems(st).length, 0);
+}
+
+function getBudgetDirectSum(b: BudgetProject): number {
+  return (b.stages || []).reduce((acc, st) => {
+    const items = getStageItems(st);
+    return (
+      acc +
+      items.reduce((s, it) => s + (it.unitCostTotal || 0) * (it.quantity || 0), 0)
+    );
+  }, 0);
+}
+
+function readIdSet(key: string): Set<string> {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw) {
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr)) return new Set(arr.filter((v) => typeof v === 'string'));
+    }
+  } catch {
+    // ignore
+  }
+  return new Set();
+}
+
+function writeIdSet(key: string, ids: Set<string>) {
+  try {
+    localStorage.setItem(key, JSON.stringify(Array.from(ids)));
+  } catch {
+    // ignore
+  }
+}
+
+function dbRowToBudget(row: any): BudgetProject {
+  return {
+    id: row.id,
+    projectId: row.project_id || undefined,
+    title: row.title || 'Orçamento sem título',
+    clientName: row.client_name || '',
+    location: row.location || '',
+    totalArea: row.total_area != null ? Number(row.total_area) : 0,
+    dateBase: row.date_base || '',
+    status: (row.status || 'draft') as BudgetProject['status'],
+    bdiConfig: row.bdi_config || {
+      centralAdministration: 4.5,
+      insuranceAndWarranty: 0.8,
+      risks: 1.5,
+      financialExpenses: 1.2,
+      profitMargin: 9.0,
+      taxes: { pis: 0.65, cofins: 3.0, iss: 3.0, cprb: 4.5 },
+    },
+    stages: normalizeProjectStages(Array.isArray(row.stages) ? row.stages : []),
+    disbursementSchedule: row.disbursement_schedule || undefined,
+    proposalMeta: row.proposal_meta || undefined,
+    createdAt: row.created_at || new Date().toISOString(),
+    updatedAt: row.updated_at || new Date().toISOString(),
+  };
+}
+
+function budgetToDbRow(b: BudgetProject) {
+  return {
+    id: b.id,
+    project_id: b.projectId || null,
+    title: b.title || 'Orçamento sem título',
+    client_name: b.clientName || '',
+    location: b.location || '',
+    total_area: b.totalArea ?? 0,
+    date_base: b.dateBase || '',
+    status: b.status || 'draft',
+    bdi_config: b.bdiConfig || {},
+    stages: b.stages || [],
+    disbursement_schedule: b.disbursementSchedule || null,
+    proposal_meta: b.proposalMeta || null,
+    created_at: b.createdAt || new Date().toISOString(),
+    updated_at: b.updatedAt || new Date().toISOString(),
+  };
+}
 
 /**
  * Garante que todas as etapas possuam substages e numeração padronizada (Etapa 1 -> Subetapa 1.1 -> Item 1.1.1)
@@ -430,6 +518,23 @@ const INITIAL_DEMO_BUDGETS: BudgetProject[] = [
   },
 ];
 
+const DEMO_BASE = INITIAL_DEMO_BUDGETS[0];
+const DEMO_STAGE_COUNT = DEMO_BASE.stages.length;
+const DEMO_ITEM_COUNT = countBudgetItems(DEMO_BASE);
+const DEMO_DIRECT_SUM = getBudgetDirectSum(DEMO_BASE);
+
+function isUntouchedDemoBudget(b: BudgetProject): boolean {
+  if (b.id !== DEMO_BASE.id) return false;
+  if (b.title !== DEMO_BASE.title) return false;
+  if (b.clientName !== DEMO_BASE.clientName) return false;
+  if ((b.totalArea || 0) !== (DEMO_BASE.totalArea || 0)) return false;
+  if ((b.stages || []).length !== DEMO_STAGE_COUNT) return false;
+  if (countBudgetItems(b) !== DEMO_ITEM_COUNT) return false;
+  if (Math.abs(getBudgetDirectSum(b) - DEMO_DIRECT_SUM) > 0.01) return false;
+  if (b.proposalMeta && Object.values(b.proposalMeta).some((v) => Boolean(v))) return false;
+  return true;
+}
+
 const BudgetContext = createContext<BudgetContextType | undefined>(undefined);
 
 export function BudgetProvider({ children }: { children: React.ReactNode }) {
@@ -437,6 +542,17 @@ export function BudgetProvider({ children }: { children: React.ReactNode }) {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
+        // Backup de segurança imutável antes da primeira sincronização com a nuvem
+        if (!localStorage.getItem(STORAGE_BACKUP_KEY)) {
+          try {
+            localStorage.setItem(
+              STORAGE_BACKUP_KEY,
+              JSON.stringify({ backedUpAt: new Date().toISOString(), raw: JSON.parse(saved) })
+            );
+          } catch {
+            // ignore backup write error
+          }
+        }
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
           return parsed.map((p: BudgetProject) => ({
@@ -463,6 +579,302 @@ export function BudgetProvider({ children }: { children: React.ReactNode }) {
   });
 
   const [viewMode, setViewMode] = useState<'cost' | 'selling'>('selling');
+  const [isCloudLoaded, setIsCloudLoaded] = useState<boolean>(false);
+  const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle');
+
+  const projectsRef = useRef<BudgetProject[]>(projects);
+  projectsRef.current = projects;
+
+  const pendingSavesRef = useRef<Map<string, BudgetProject>>(new Map());
+  const saveTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const recentLocalWriteRef = useRef<Map<string, string>>(new Map());
+
+  // Salva um orçamento específico no Supabase
+  const upsertBudgetInCloud = useCallback(async (budget: BudgetProject): Promise<boolean> => {
+    try {
+      setSyncStatus('syncing');
+      const row = budgetToDbRow(budget);
+      recentLocalWriteRef.current.set(budget.id, row.updated_at);
+
+      const { error } = await budgetsTable().upsert(row, { onConflict: 'id' });
+      if (error) {
+        if (error.code === 'PGRST205' || error.code === '42P01') {
+          setSyncStatus('idle');
+          return false;
+        }
+        console.error('[useBudget] Erro ao salvar orçamento no Supabase:', error);
+        setSyncStatus('error');
+        return false;
+      }
+
+      const synced = readIdSet(SYNCED_IDS_KEY);
+      synced.add(budget.id);
+      writeIdSet(SYNCED_IDS_KEY, synced);
+
+      const deleted = readIdSet(DELETED_IDS_KEY);
+      if (deleted.has(budget.id)) {
+        deleted.delete(budget.id);
+        writeIdSet(DELETED_IDS_KEY, deleted);
+      }
+
+      setSyncStatus('synced');
+      return true;
+    } catch (e) {
+      console.error('[useBudget] Falha de rede ao salvar orçamento no Supabase:', e);
+      setSyncStatus('error');
+      return false;
+    }
+  }, []);
+
+  // Agenda salvamento com debounce curto para edições contínuas (sem lag de digitação)
+  const scheduleCloudSave = useCallback(
+    (budget: BudgetProject, immediate = false) => {
+      pendingSavesRef.current.set(budget.id, budget);
+      const existingTimer = saveTimersRef.current.get(budget.id);
+      if (existingTimer) {
+        clearTimeout(existingTimer);
+        saveTimersRef.current.delete(budget.id);
+      }
+
+      if (immediate) {
+        pendingSavesRef.current.delete(budget.id);
+        void upsertBudgetInCloud(budget);
+        return;
+      }
+
+      const timer = setTimeout(() => {
+        saveTimersRef.current.delete(budget.id);
+        const latest = pendingSavesRef.current.get(budget.id);
+        pendingSavesRef.current.delete(budget.id);
+        if (latest) {
+          void upsertBudgetInCloud(latest);
+        }
+      }, 400);
+
+      saveTimersRef.current.set(budget.id, timer);
+    },
+    [upsertBudgetInCloud]
+  );
+
+  // Flush de salvamentos pendentes ao sair da página
+  useEffect(() => {
+    const flushPending = () => {
+      pendingSavesRef.current.forEach((budget, id) => {
+        const t = saveTimersRef.current.get(id);
+        if (t) clearTimeout(t);
+        saveTimersRef.current.delete(id);
+        void upsertBudgetInCloud(budget);
+      });
+      pendingSavesRef.current.clear();
+    };
+    window.addEventListener('beforeunload', flushPending);
+    return () => {
+      window.removeEventListener('beforeunload', flushPending);
+      flushPending();
+    };
+  }, [upsertBudgetInCloud]);
+
+  // Sincronização inicial segura (Anti-Perda) com o Supabase
+  const syncWithCloud = useCallback(async (isInitial = false) => {
+    try {
+      setSyncStatus('syncing');
+      const { data, error } = await budgetsTable()
+        .select('*')
+        .order('updated_at', { ascending: false });
+
+      if (error) {
+        if (error.code === 'PGRST205' || error.code === '42P01') {
+          setSyncStatus('idle');
+        } else {
+          console.error('[useBudget] Erro ao carregar orçamentos do Supabase:', error);
+          setSyncStatus('error');
+        }
+        setIsCloudLoaded(true);
+        return;
+      }
+
+      const cloudList: BudgetProject[] = (data || []).map(dbRowToBudget);
+      const cloudMap = new Map<string, BudgetProject>();
+      cloudList.forEach((b) => cloudMap.set(b.id, b));
+
+      const localList = projectsRef.current;
+      const syncedIds = readIdSet(SYNCED_IDS_KEY);
+      const deletedIds = readIdSet(DELETED_IDS_KEY);
+
+      const mergedMap = new Map<string, BudgetProject>();
+      const toUpload: BudgetProject[] = [];
+
+      // 1. Incorpora todos os orçamentos da nuvem (exceto recém-deletados localmente pendentes)
+      cloudList.forEach((cb) => {
+        if (!deletedIds.has(cb.id)) {
+          mergedMap.set(cb.id, cb);
+        }
+      });
+
+      // 2. Mescla orçamentos locais SEM JAMAIS descartar trabalho real não sincronizado
+      localList.forEach((local) => {
+        if (deletedIds.has(local.id)) return;
+        if (isUntouchedDemoBudget(local)) return; // Não sobrescreve nuvem com demo intocado
+
+        const cloud = cloudMap.get(local.id);
+        if (!cloud) {
+          // Orçamento existe apenas no navegador local (ex: orçamento pronto do Victor!)
+          // -> Preserva e sobe imediatamente para o Supabase!
+          mergedMap.set(local.id, local);
+          toUpload.push(local);
+        } else if (!syncedIds.has(local.id)) {
+          // Primeira sincronização deste navegador com um ID que já existe na nuvem
+          const localItems = countBudgetItems(local);
+          const cloudItems = countBudgetItems(cloud);
+          const sameContent =
+            local.title === cloud.title &&
+            local.stages.length === cloud.stages.length &&
+            localItems === cloudItems &&
+            Math.abs(getBudgetDirectSum(local) - getBudgetDirectSum(cloud)) < 0.01;
+
+          if (sameContent) {
+            mergedMap.set(cloud.id, cloud);
+            syncedIds.add(cloud.id);
+          } else if (isUntouchedDemoBudget(cloud) || (cloudItems === 0 && localItems > 0)) {
+            // Nuvem tem demo intocado ou vazio e local tem dados reais -> local vence!
+            mergedMap.set(local.id, local);
+            toUpload.push(local);
+          } else {
+            // Ambos têm dados reais distintos: mantém o da nuvem E preserva o local como cópia separada!
+            const rescuedId = `${local.id}-migrado-${Date.now()}`;
+            const rescued: BudgetProject = {
+              ...local,
+              id: rescuedId,
+              title: `${local.title} (Migrado)`,
+              updatedAt: new Date().toISOString(),
+            };
+            mergedMap.set(rescued.id, rescued);
+            toUpload.push(rescued);
+            syncedIds.add(cloud.id);
+          }
+        } else {
+          // ID já sincronizado anteriormente: respeita versão mais recente
+          const localTs = new Date(local.updatedAt || 0).getTime();
+          const cloudTs = new Date(cloud.updatedAt || 0).getTime();
+          if (pendingSavesRef.current.has(local.id) || localTs > cloudTs + 2000) {
+            mergedMap.set(local.id, local);
+            toUpload.push(local);
+          } else {
+            mergedMap.set(cloud.id, cloud);
+          }
+        }
+      });
+
+      // 3. Envia para o Supabase todos os orçamentos locais preservados
+      let uploadedCount = 0;
+      for (const b of toUpload) {
+        const ok = await upsertBudgetInCloud(b);
+        if (ok) {
+          uploadedCount++;
+          syncedIds.add(b.id);
+        }
+      }
+
+      // Marca todos os da nuvem como sincronizados
+      cloudList.forEach((cb) => syncedIds.add(cb.id));
+      writeIdSet(SYNCED_IDS_KEY, syncedIds);
+
+      let finalList = Array.from(mergedMap.values()).sort(
+        (a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime()
+      );
+
+      // Se ainda não há nenhum orçamento real na nuvem nem local, exibe o demo apenas em tela (sem gravar no banco)
+      if (finalList.length === 0) {
+        finalList = INITIAL_DEMO_BUDGETS.map((p) => ({
+          ...p,
+          stages: normalizeProjectStages(p.stages),
+        }));
+      }
+
+      setProjects(finalList);
+
+      // Se o orçamento ativo atual era o demo intocado e agora existem orçamentos reais na nuvem, seleciona o primeiro real
+      setActiveProjectIdState((prevActive) => {
+        if (finalList.some((p) => p.id === prevActive)) return prevActive;
+        const nextId = finalList[0]?.id || '';
+        if (nextId) {
+          try {
+            localStorage.setItem(ACTIVE_PROJ_KEY, nextId);
+          } catch {}
+        }
+        return nextId;
+      });
+
+      if (isInitial && uploadedCount > 0) {
+        toast.success(
+          uploadedCount === 1
+            ? '1 orçamento local sincronizado com a nuvem com sucesso!'
+            : `${uploadedCount} orçamentos locais sincronizados com a nuvem com sucesso!`
+        );
+      }
+
+      setSyncStatus('synced');
+      setIsCloudLoaded(true);
+    } catch (e) {
+      console.error('[useBudget] Erro inesperado na sincronização com Supabase:', e);
+      setSyncStatus('error');
+      setIsCloudLoaded(true);
+    }
+  }, [upsertBudgetInCloud]);
+
+  // Carga inicial + Assinatura Realtime (todos os usuários veem mudanças na hora!)
+  useEffect(() => {
+    void syncWithCloud(true);
+
+    const channel = supabase
+      .channel('public:budgets_shared_realtime')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'budgets' },
+        (payload: any) => {
+          if (payload.eventType === 'DELETE') {
+            const deletedId = payload.old?.id;
+            if (!deletedId) return;
+            setProjects((prev) => {
+              const next = prev.filter((p) => p.id !== deletedId);
+              return next.length > 0 ? next : prev;
+            });
+            return;
+          }
+
+          if (payload.new) {
+            const incoming = dbRowToBudget(payload.new);
+            // Ignora eco da própria gravação local que acabou de ser enviada
+            if (recentLocalWriteRef.current.get(incoming.id) === payload.new.updated_at) {
+              return;
+            }
+            // Não sobrescreve se este cliente está com digitação pendente no mesmo orçamento
+            if (pendingSavesRef.current.has(incoming.id)) {
+              return;
+            }
+
+            const synced = readIdSet(SYNCED_IDS_KEY);
+            synced.add(incoming.id);
+            writeIdSet(SYNCED_IDS_KEY, synced);
+
+            setProjects((prev) => {
+              // Remove demo intocado se chegou orçamento real da nuvem
+              const cleaned = prev.filter((p) => !isUntouchedDemoBudget(p) || p.id === incoming.id);
+              const exists = cleaned.some((p) => p.id === incoming.id);
+              if (exists) {
+                return cleaned.map((p) => (p.id === incoming.id ? incoming : p));
+              }
+              return [incoming, ...cleaned];
+            });
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [syncWithCloud]);
 
   useEffect(() => {
     try {
@@ -474,7 +886,9 @@ export function BudgetProvider({ children }: { children: React.ReactNode }) {
 
   const setActiveProjectId = (id: string) => {
     setActiveProjectIdState(id);
-    localStorage.setItem(ACTIVE_PROJ_KEY, id);
+    try {
+      localStorage.setItem(ACTIVE_PROJ_KEY, id);
+    } catch {}
   };
 
   const activeProject = useMemo(() => {
@@ -708,18 +1122,23 @@ export function BudgetProvider({ children }: { children: React.ReactNode }) {
       updatedAt: new Date().toISOString(),
     };
 
-    setProjects((prev) => [newProject, ...prev]);
+    setProjects((prev) => [newProject, ...prev.filter((p) => !isUntouchedDemoBudget(p))]);
     setActiveProjectId(newProject.id);
+    scheduleCloudSave(newProject, true);
     toast.success('Orçamento criado com sucesso!');
     return newProject;
   };
 
   const getBudgetByProjectId = (projId: string): BudgetProject | undefined => {
-    return projects.find((p) => p.projectId === projId);
+    const matches = projects.filter((p) => p.projectId === projId);
+    if (matches.length === 0) return undefined;
+    if (matches.length === 1) return matches[0];
+    // Se existir mais de um orçamento para a mesma obra, prioriza sempre o que tem mais itens (ex: orçamento pronto vs vazio)
+    return [...matches].sort((a, b) => countBudgetItems(b) - countBudgetItems(a))[0];
   };
 
   const getOrCreateBudgetForProject = (projId: string, projName: string): BudgetProject => {
-    const existing = projects.find((p) => p.projectId === projId);
+    const existing = getBudgetByProjectId(projId);
     if (existing) return existing;
 
     const created = createProject({
@@ -731,9 +1150,42 @@ export function BudgetProvider({ children }: { children: React.ReactNode }) {
   };
 
   const updateProject = (id: string, data: Partial<BudgetProject>) => {
+    const nowIso = new Date().toISOString();
+    let updatedBudget: BudgetProject | null = null;
+
     setProjects((prev) =>
-      prev.map((p) => (p.id === id ? { ...p, ...data, stages: data.stages ? normalizeProjectStages(data.stages) : p.stages, updatedAt: new Date().toISOString() } : p))
+      prev.map((p) => {
+        if (p.id !== id) return p;
+        const next: BudgetProject = {
+          ...p,
+          ...data,
+          stages: data.stages ? normalizeProjectStages(data.stages) : p.stages,
+          updatedAt: nowIso,
+        };
+        updatedBudget = next;
+        return next;
+      })
     );
+
+    // Fallback seguro para React 18 automatic batching caso o updater seja adiado
+    if (!updatedBudget) {
+      const existing = projectsRef.current.find((p) => p.id === id);
+      if (existing) {
+        updatedBudget = {
+          ...existing,
+          ...data,
+          stages: data.stages ? normalizeProjectStages(data.stages) : existing.stages,
+          updatedAt: nowIso,
+        };
+      }
+    }
+
+    if (updatedBudget) {
+      projectsRef.current = projectsRef.current.map((p) =>
+        p.id === id ? updatedBudget! : p
+      );
+      scheduleCloudSave(updatedBudget, false);
+    }
   };
 
   const deleteProject = (id: string) => {
@@ -741,11 +1193,39 @@ export function BudgetProvider({ children }: { children: React.ReactNode }) {
       toast.error('Você deve manter ao menos um orçamento.');
       return;
     }
+
+    // Cancela eventual salvamento pendente deste orçamento
+    const pendingTimer = saveTimersRef.current.get(id);
+    if (pendingTimer) {
+      clearTimeout(pendingTimer);
+      saveTimersRef.current.delete(id);
+    }
+    pendingSavesRef.current.delete(id);
+
+    const deleted = readIdSet(DELETED_IDS_KEY);
+    deleted.add(id);
+    writeIdSet(DELETED_IDS_KEY, deleted);
+
+    const synced = readIdSet(SYNCED_IDS_KEY);
+    synced.delete(id);
+    writeIdSet(SYNCED_IDS_KEY, synced);
+
     setProjects((prev) => prev.filter((p) => p.id !== id));
     if (activeProjectId === id) {
       const remaining = projects.filter((p) => p.id !== id);
       if (remaining.length > 0) setActiveProjectId(remaining[0].id);
     }
+
+    // Remove também do Supabase
+    budgetsTable()
+      .delete()
+      .eq('id', id)
+      .then(({ error }: any) => {
+        if (error) {
+          console.error('[useBudget] Erro ao remover orçamento no Supabase:', error);
+        }
+      });
+
     toast.success('Orçamento removido');
   };
 
@@ -788,6 +1268,7 @@ export function BudgetProvider({ children }: { children: React.ReactNode }) {
 
     setProjects((prev) => [cloned, ...prev]);
     setActiveProjectId(cloned.id);
+    scheduleCloudSave(cloned, true);
     toast.success('Orçamento duplicado com sucesso!');
   };
 
@@ -1493,6 +1974,8 @@ export function BudgetProvider({ children }: { children: React.ReactNode }) {
         setActiveProjectId,
         viewMode,
         setViewMode,
+        isCloudLoaded,
+        syncStatus,
         bdiRate,
         directCostTotal,
         materialCostTotal,

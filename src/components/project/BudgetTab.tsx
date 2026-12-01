@@ -38,6 +38,7 @@ export default function BudgetTab({ project }: BudgetTabProps) {
     activeProject,
     setActiveProjectId,
     getOrCreateBudgetForProject,
+    isCloudLoaded,
     viewMode,
     setViewMode,
     bdiRate,
@@ -57,13 +58,13 @@ export default function BudgetTab({ project }: BudgetTabProps) {
   const [targetStageIdForAdd, setTargetStageIdForAdd] = useState<string | undefined>();
 
   useEffect(() => {
-    if (project) {
+    if (project && isCloudLoaded) {
       const budget = getOrCreateBudgetForProject(project.id, project.name);
       if (budget && activeProject?.id !== budget.id) {
         setActiveProjectId(budget.id);
       }
     }
-  }, [project.id]);
+  }, [project.id, isCloudLoaded]);
 
   const handleOpenAddModal = (stageId?: string) => {
     setTargetStageIdForAdd(stageId || activeProject?.stages[0]?.id);
