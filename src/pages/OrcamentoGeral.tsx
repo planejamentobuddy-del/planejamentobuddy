@@ -7,8 +7,8 @@ import { CronogramaDesembolsoView } from '@/components/orcamento/CronogramaDesem
 import { BdiCalculatorModal } from '@/components/orcamento/BdiCalculatorModal';
 import { SinapiSearchModal } from '@/components/orcamento/SinapiSearchModal';
 import { ProjectConfigModal } from '@/components/orcamento/ProjectConfigModal';
+import { BudgetPdfExportMenu } from '@/components/orcamento/BudgetPdfExportMenu';
 import { exportBudgetToExcel } from '@/utils/exportExcel';
-import { exportBudgetToPdf } from '@/utils/exportPdf';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -17,7 +17,6 @@ import {
   ArrowLeft,
   Building2,
   FileSpreadsheet,
-  FileText,
   Plus,
   Sliders,
   ChevronDown,
@@ -94,17 +93,6 @@ export default function OrcamentoGeral() {
     } catch (e) {
       console.error(e);
       toast.error('Erro ao gerar planilha Excel');
-    }
-  };
-
-  const handleExportPdf = () => {
-    if (!activeProject) return;
-    try {
-      exportBudgetToPdf(activeProject);
-      toast.success('Proposta Comercial PDF gerada com sucesso!');
-    } catch (e) {
-      console.error(e);
-      toast.error('Erro ao gerar proposta em PDF');
     }
   };
 
@@ -253,15 +241,11 @@ export default function OrcamentoGeral() {
               Excel
             </Button>
 
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleExportPdf}
-              className="rounded-xl text-xs hidden lg:flex items-center gap-1.5 text-rose-600 dark:text-rose-400 border-rose-500/30"
-            >
-              <FileText className="w-3.5 h-3.5" />
-              Proposta PDF
-            </Button>
+            <BudgetPdfExportMenu
+              project={activeProject}
+              currentViewMode={viewMode}
+              className="hidden lg:flex"
+            />
 
             <Dialog open={isNewOpen} onOpenChange={setIsNewOpen}>
               <DialogTrigger asChild>
@@ -468,15 +452,11 @@ export default function OrcamentoGeral() {
                 <FileSpreadsheet className="w-3.5 h-3.5" />
                 Exportar Excel
               </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={handleExportPdf}
-                className="rounded-xl h-8 text-xs flex items-center gap-1 text-rose-600 dark:text-rose-400"
-              >
-                <FileText className="w-3.5 h-3.5" />
-                Proposta PDF
-              </Button>
+              <BudgetPdfExportMenu
+                project={activeProject}
+                currentViewMode={viewMode}
+                className="h-8"
+              />
             </div>
           </div>
 

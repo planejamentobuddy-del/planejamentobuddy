@@ -7,13 +7,12 @@ import { CronogramaDesembolsoView } from '@/components/orcamento/CronogramaDesem
 import { BdiCalculatorModal } from '@/components/orcamento/BdiCalculatorModal';
 import { SinapiSearchModal } from '@/components/orcamento/SinapiSearchModal';
 import { ProjectConfigModal } from '@/components/orcamento/ProjectConfigModal';
+import { BudgetPdfExportMenu } from '@/components/orcamento/BudgetPdfExportMenu';
 import { exportBudgetToExcel } from '@/utils/exportExcel';
-import { exportBudgetToPdf } from '@/utils/exportPdf';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import {
   FileSpreadsheet,
-  FileText,
   Plus,
   Sliders,
   PieChart,
@@ -82,17 +81,6 @@ export default function BudgetTab({ project }: BudgetTabProps) {
     }
   };
 
-  const handleExportPdf = () => {
-    if (!activeProject) return;
-    try {
-      exportBudgetToPdf(activeProject);
-      toast.success('Proposta Comercial PDF gerada com sucesso!');
-    } catch (e) {
-      console.error(e);
-      toast.error('Erro ao gerar proposta em PDF');
-    }
-  };
-
   if (!activeProject) {
     return (
       <div className="p-8 text-center text-muted-foreground">
@@ -150,15 +138,10 @@ export default function BudgetTab({ project }: BudgetTabProps) {
             <FileSpreadsheet className="w-3.5 h-3.5" />
             Exportar Excel
           </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={handleExportPdf}
-            className="rounded-xl text-xs flex items-center gap-1 text-rose-600 dark:text-rose-400 border-rose-500/30"
-          >
-            <FileText className="w-3.5 h-3.5" />
-            Proposta PDF
-          </Button>
+          <BudgetPdfExportMenu
+            project={activeProject}
+            currentViewMode={viewMode}
+          />
           <Button
             size="sm"
             onClick={() => handleOpenAddModal()}

@@ -78,6 +78,16 @@ export interface DisbursementSchedule {
   distributions: Record<string, number[]>;
 }
 
+export interface BudgetProposalMeta {
+  budgetNumber?: string;      // Ex: "16"
+  introduction?: string;      // Escopo do Projeto e Áreas (Capa / Página 1)
+  clientPhone?: string;       // Telefone do cliente
+  clientEmail?: string;       // E-mail do cliente
+  observations?: string;      // Observações / Fora de Escopo
+  proposalDeadline?: string;  // Prazo / Validade da Proposta
+  paymentTerms?: string;      // Condição de Pagamento (ex: "A negociar")
+}
+
 export interface BudgetProject {
   id: string;
   projectId?: string; // ID da Obra vinculada no Planejamento Buddy
@@ -90,6 +100,7 @@ export interface BudgetProject {
   bdiConfig: BdiConfig;
   stages: BudgetStage[];
   disbursementSchedule?: DisbursementSchedule;
+  proposalMeta?: BudgetProposalMeta;
   createdAt: string;
   updatedAt: string;
 }
