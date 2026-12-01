@@ -302,15 +302,14 @@ export function getEstimatedEndDate(project: Project, tasks: Task[], providedSpi
   return `${y}-${m}-${d}`;
 }
 
-export function getCurrentWeek(): string {
-  const d = new Date();
-  d.setHours(12, 0, 0, 0);
-  const dayNum = d.getDay() || 7; // Segunda=1, ..., Domingo=7
-  d.setDate(d.getDate() + 4 - dayNum);
-  const yearStart = new Date(d.getFullYear(), 0, 1);
-  const weekNo = Math.ceil((((d.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
-  return `${d.getFullYear()}-S${weekNo.toString().padStart(2, '0')}`;
-}
+export {
+  getWeekRange,
+  getCurrentWeek,
+  getWeekForDate,
+  offsetWeek,
+  isTaskOverlappingWeek,
+  hasPlanActualProgressOrReason
+} from '@/lib/leanUtils';
 
 /**
  * CPM Forward / Backward Pass — returns the set of task IDs on the critical path.

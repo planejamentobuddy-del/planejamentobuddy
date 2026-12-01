@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Project, DELAY_REASONS, WeeklyPlan, Task, TaskStatus, Constraint, CONSTRAINT_CATEGORIES, ConstraintCategory, StatusComment, SUPPLY_STATUS_LABELS, SUPPLY_STATUS_COLORS } from '@/types/project';
 import { useProjects } from '@/hooks/useProjects';
@@ -15,57 +15,16 @@ import {
 } from 'lucide-react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts';
 import { toast } from 'sonner';
-import { setISOWeekYear, setISOWeek, startOfISOWeek, endOfISOWeek, getISOWeekYear, getISOWeek, addWeeks } from 'date-fns';
 import StatusCommentLog from './StatusCommentLog';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { RescheduleModal } from './RescheduleModal';
-
-function getWeekRange(weekStr: string): { start: Date; end: Date; label: string } {
-  const match = weekStr.match(/(\d{4})-S(\d{2})/);
-  if (!match) return { start: new Date(), end: new Date(), label: weekStr };
-  
-  const year = parseInt(match[1]);
-  const weekNum = parseInt(match[2]);
-  
-  // Build a date initialized to the middle of the requested ISO year/week
-  let date = new Date(year, 0, 4); // Jan 4th is always in week 1
-  date = setISOWeekYear(date, year);
-  date = setISOWeek(date, weekNum);
-  
-  const start = startOfISOWeek(date);
-  start.setHours(0, 0, 0, 0);
-  
-  const end = endOfISOWeek(date);
-  end.setHours(23, 59, 59, 999);
-  
-  const fmt = (d: Date) => d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
-  return { start, end, label: `${fmt(start)} — ${fmt(end)}` };
-}
-
-export function getCurrentWeek(): string {
-  const d = new Date();
-  const year = getISOWeekYear(d);
-  const weekNo = getISOWeek(d);
-  return `${year}-S${weekNo.toString().padStart(2, '0')}`;
-}
-
-function offsetWeek(weekStr: string, offset: number): string {
-  const match = weekStr.match(/(\d{4})-S(\d{2})/);
-  if (!match) return weekStr;
-  
-  const year = parseInt(match[1]);
-  const weekNum = parseInt(match[2]);
-  
-  let date = new Date(year, 0, 4);
-  date = setISOWeekYear(date, year);
-  date = setISOWeek(date, weekNum);
-  
-  date = addWeeks(date, offset);
-  
-  const newYear = getISOWeekYear(date);
-  const newWeek = getISOWeek(date);
-  return `${newYear}-S${newWeek.toString().padStart(2, '0')}`;
-}
+import {
+  getWeekRange,
+  getCurrentWeek,
+  offsetWeek,
+  isTaskOverlappingWeek,
+  hasPlanActualProgressOrReason
+} from '@/lib/leanUtils';
 
 const statusOptions = [
   { value: 'planned', label: 'Planejado', color: 'bg-muted text-muted-foreground' },
@@ -279,21 +238,7 @@ export default function LeanTab({ project }: { project: Project }) {
   };
 
   const isTaskInWeek = (task: Task) => {
-    if (!task.startDate || !task.endDate) return false;
-    
-    // Convert YYYY-MM-DD to proper local midnight dates securely
-    const [sy, sm, sd] = task.startDate.split('-').map(Number);
-    const [ey, em, ed] = task.endDate.split('-').map(Number);
-    const startObj = new Date(sy, sm - 1, sd, 0, 0, 0);
-    const endObj = new Date(ey, em - 1, ed, 23, 59, 59);
-    
-    const s = startObj.getTime();
-    const e = endObj.getTime();
-    const ws = weekRange.start.getTime();
-    const we = weekRange.end.getTime();
-    
-    // Overlaps if Task Start is Before/Equal to Week End AND Task End is After/Equal to Week Start
-    return s <= we && e >= ws;
+    return isTaskOverlappingWeek(task, currentWeekStr);
   };
 
   // Lookahead weeks (Next 8 weeks)
@@ -322,33 +267,73 @@ export default function LeanTab({ project }: { project: Project }) {
     }));
   }, [history]);
 
-  // AUTO-SYNC EFFECT:
-  // Automatically add tasks that fall within the current week to the weekly plan
-  // Only pulls leaf tasks (subetapas), never parent stages (etapas)
+  // ── AUTO-SYNC EFFECT BIDIRECIONAL (Opção 1) ──
+  // 1. Remove automaticamente da semana as tarefas cujas datas no planejamento foram alteradas para fora desta semana
+  //    (preserva na semana antiga apenas se já tiver apontamento real, motivo registrado ou semana fechada)
+  // 2. Adiciona automaticamente tarefas cujas datas pertencem à semana atual
+  const isSyncingRef = useRef(false);
+  const leafTasksDateKey = useMemo(() => leafTasks.map(t => `${t.id}:${t.startDate}:${t.endDate}`).join('|'), [leafTasks]);
+  const weekPlansKey = useMemo(() => weekPlans.map(p => `${p.id}:${p.taskId}:${p.status}:${p.currentProgress}:${p.reason}`).join('|'), [weekPlans]);
+
   useEffect(() => {
     const autoSync = async () => {
-      const tasksInWeek = leafTasks.filter(t => isTaskInWeek(t));
-      const missingTasks = tasksInWeek.filter(t => !weekPlans.some(p => p.taskId === t.id));
-      
-      if (missingTasks.length > 0) {
-        await Promise.all(missingTasks.map(task => 
-          addWeeklyPlan({
-            projectId: project.id,
-            taskId: task.id,
-            taskName: task.name,
-            responsible: task.responsible,
-            week: currentWeekStr,
-            weekLabel: currentWeekStr,
-            status: 'planned',
-            reason: '',
-            observations: '',
-          })
-        ));
+      if (isSyncingRef.current) return;
+      isSyncingRef.current = true;
+
+      try {
+        const isCurrentWeekClosed = history.some(h => h.week === currentWeekStr && h.projectId === project.id);
+
+        // 1. Remover tarefas vinculadas que não pertencem mais a esta semana (Opção 1)
+        if (!isCurrentWeekClosed) {
+          const obsoletePlans = weekPlans.filter(p => {
+            if (!p.taskId) return false; // Atividades avulsas criadas manualmente não são removidas automaticamente
+            const linkedTask = leafTasks.find(t => t.id === p.taskId);
+            // Se a tarefa foi excluída ou não sobrepõe mais esta semana
+            const stillInWeek = linkedTask && isTaskOverlappingWeek(linkedTask, currentWeekStr);
+            if (!stillInWeek) {
+              // Só remove se ainda não teve apontamento real, nem motivo, nem subtarefas concluídas
+              return !hasPlanActualProgressOrReason(p);
+            }
+            return false;
+          });
+
+          if (obsoletePlans.length > 0) {
+            await Promise.all(obsoletePlans.map(p => deleteWeeklyPlan(p.id)));
+          }
+        }
+
+        // 2. Adicionar tarefas que caem na semana atual e ainda não estão no quadro semanal
+        const tasksInWeek = leafTasks.filter(t => isTaskOverlappingWeek(t, currentWeekStr));
+        const missingTasks = tasksInWeek.filter(t => !weekPlans.some(p => p.taskId === t.id));
+
+        if (missingTasks.length > 0) {
+          await Promise.all(missingTasks.map(task => 
+            addWeeklyPlan({
+              projectId: project.id,
+              taskId: task.id,
+              taskName: task.name,
+              responsible: task.responsible,
+              week: currentWeekStr,
+              weekLabel: currentWeekStr,
+              status: 'planned',
+              reason: '',
+              observations: '',
+              scheduledDays: '[]',
+              subtasks: '[]',
+              expectedProgress: 100,
+              currentProgress: 0,
+            })
+          ));
+        }
+      } catch (err) {
+        console.error('[LeanTab AutoSync Error]:', err);
+      } finally {
+        isSyncingRef.current = false;
       }
     };
 
     autoSync();
-  }, [currentWeekStr, leafTasks.length]); // Re-run when week or leaf task count changes
+  }, [currentWeekStr, leafTasksDateKey, weekPlansKey, history, project.id]);
 
   const handleAddFromPlanning = async (task: Task) => {
     if (weekPlans.some(p => p.taskId === task.id)) return;

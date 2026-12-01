@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, useCallback, useEffect } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { createClient } from '@supabase/supabase-js';
-import { Project, Task, WeeklyPlan, WeeklyHistory, Constraint, ChecklistItem, getCurrentWeek, DailyLog, PaymentReceipt, ProjectResource, SupplyPackage, WorkforceEntry } from '@/types/project';
+import { Project, Task, WeeklyPlan, WeeklyHistory, Constraint, ChecklistItem, getCurrentWeek, DailyLog, PaymentReceipt, ProjectResource, SupplyPackage, WorkforceEntry, getWeekForDate, isTaskOverlappingWeek, hasPlanActualProgressOrReason } from '@/types/project';
 import { useAuth } from './useAuth';
 import { toast } from 'sonner';
 
@@ -571,6 +571,78 @@ export function ProjectsProvider({ children }: { children: React.ReactNode }) {
     return newTask;
   }, []);
 
+  // ── Auto-sync LEAN: Sincronização inteligente de planos semanais ao alterar datas de tarefas (Opção 1) ──
+  const syncTaskDatesWithWeeklyPlans = useCallback(async (
+    updatedTasks: { id: string; startDate: string; endDate: string; projectId: string }[]
+  ) => {
+    const idsToDelete: string[] = [];
+    const plansToUpdateWeek: WeeklyPlan[] = [];
+
+    const occupiedTargetWeeks = new Set<string>();
+    plans.forEach(p => {
+      if (p.taskId) occupiedTargetWeeks.add(`${p.taskId}_${p.week}`);
+    });
+
+    for (const ut of updatedTasks) {
+      const linkedPlans = plans.filter(p => p.taskId === ut.id);
+      if (linkedPlans.length === 0) continue;
+
+      for (const plan of linkedPlans) {
+        const isClosed = history.some(h => h.week === plan.week && h.projectId === ut.projectId);
+        const stillOverlaps = isTaskOverlappingWeek({ startDate: ut.startDate, endDate: ut.endDate }, plan.week);
+        const hasProgressOrReason = hasPlanActualProgressOrReason(plan);
+
+        // Se a semana já foi fechada, ou se a tarefa ainda sobrepõe a semana do plano, ou se já teve apontamento real:
+        // Mantém intocada na semana original para preservar o histórico/PPC (Opção 1)
+        if (isClosed || stillOverlaps || hasProgressOrReason) {
+          continue;
+        }
+
+        // A tarefa NÃO sobrepõe mais essa semana e era apenas planejada
+        const targetWeek = getWeekForDate(ut.startDate);
+        const targetKey = `${ut.id}_${targetWeek}`;
+
+        // Se já existe um plano para esta tarefa na nova semana, remove o plano obsoleto da semana antiga
+        if (occupiedTargetWeeks.has(targetKey)) {
+          idsToDelete.push(plan.id);
+        } else {
+          // Senão, move o plano para a nova semana preservando configurações
+          occupiedTargetWeeks.add(targetKey);
+          plansToUpdateWeek.push({
+            ...plan,
+            week: targetWeek,
+            weekLabel: targetWeek
+          });
+        }
+      }
+    }
+
+    if (idsToDelete.length > 0 || plansToUpdateWeek.length > 0) {
+      setPlans(prev => {
+        let next = prev.filter(p => !idsToDelete.includes(p.id));
+        if (plansToUpdateWeek.length > 0) {
+          const updateMap = new Map(plansToUpdateWeek.map(p => [p.id, p]));
+          next = next.map(p => updateMap.get(p.id) || p);
+        }
+        return next;
+      });
+
+      if (idsToDelete.length > 0) {
+        await supabase.from('weekly_plans').delete().in('id', idsToDelete);
+      }
+      if (plansToUpdateWeek.length > 0) {
+        await Promise.all(
+          plansToUpdateWeek.map(p =>
+            supabase
+              .from('weekly_plans')
+              .update({ week: p.week, week_label: p.weekLabel })
+              .eq('id', p.id)
+          )
+        );
+      }
+    }
+  }, [plans, history]);
+
   const updateTask = useCallback(async (task: Task) => {
     const original = [...tasks];
 
@@ -653,7 +725,18 @@ export function ProjectsProvider({ children }: { children: React.ReactNode }) {
         );
       }
     }
-  }, [tasks, plans]);
+
+    // ── Auto-sync LEAN: when planning task dates change, sync linked weekly plans (Opção 1) ──
+    const prevTask = tasks.find(t => t.id === task.id);
+    if (prevTask && (prevTask.startDate !== startDate || prevTask.endDate !== endDate)) {
+      await syncTaskDatesWithWeeklyPlans([{
+        id: task.id,
+        startDate,
+        endDate,
+        projectId: task.projectId
+      }]);
+    }
+  }, [tasks, plans, history, syncTaskDatesWithWeeklyPlans]);
 
   const reorderTasks = useCallback(async (updates: { id: string, orderIndex: number }[]) => {
     const original = [...tasks];
@@ -781,22 +864,39 @@ export function ProjectsProvider({ children }: { children: React.ReactNode }) {
           );
         }
       }
+
+      // Auto-sync weekly plans for tasks whose dates changed (Opção 1)
+      const tasksWithDateChanges = sanitizedUpdates.filter(u => {
+        const orig = tasks.find(t => t.id === u.id);
+        return orig && (orig.startDate !== u.startDate || orig.endDate !== u.endDate);
+      });
+      if (tasksWithDateChanges.length > 0) {
+        await syncTaskDatesWithWeeklyPlans(tasksWithDateChanges.map(t => ({
+          id: t.id,
+          startDate: t.startDate,
+          endDate: t.endDate,
+          projectId: t.projectId
+        })));
+      }
     } catch (error: any) {
       setTasks(originalTasks);
       setPlans(originalPlans);
       console.error('[updateTasksBatch] Error:', error);
       toast.error(`Erro ao salvar lote: ${error.message}`);
     }
-  }, [tasks, plans]);
+  }, [tasks, plans, history, syncTaskDatesWithWeeklyPlans]);
 
   const deleteTask = useCallback(async (id: string) => {
     const original = [...tasks];
     setTasks(prev => prev.filter(t => t.id !== id));
+    setPlans(prev => prev.filter(p => p.taskId !== id));
 
     const { error } = await supabase.from('tasks').delete().eq('id', id);
     if (error) {
       setTasks(original);
       toast.error('Erro ao excluir tarefa.');
+    } else {
+      await supabase.from('weekly_plans').delete().eq('task_id', id);
     }
   }, [tasks]);
 

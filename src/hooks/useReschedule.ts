@@ -1,6 +1,7 @@
 import { useState, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { Task, TaskReschedule } from '@/types/project';
+import { isTaskOverlappingWeek, hasPlanActualProgressOrReason, getWeekForDate } from '@/lib/leanUtils';
 import { useAuth } from './useAuth';
 import { toast } from 'sonner';
 
@@ -266,6 +267,56 @@ export function useReschedule() {
             rescheduleCount: (succ.rescheduleCount || 0) + 1,
           });
         }
+      }
+
+      // -- Auto-sync LEAN for rescheduled tasks (Opção 1) --
+      try {
+        const allUpdatedTaskIds = updatedTasks.map(t => t.id);
+        const { data: linkedPlans } = await supabase
+          .from('weekly_plans')
+          .select('*')
+          .in('task_id', allUpdatedTaskIds);
+
+        if (linkedPlans && linkedPlans.length > 0) {
+          const { data: histData } = await supabase
+            .from('weekly_history')
+            .select('week, project_id')
+            .eq('project_id', task.projectId);
+
+          const closedWeeks = new Set((histData || []).map((h: any) => h.week));
+
+          for (const lp of linkedPlans) {
+            if (closedWeeks.has(lp.week)) continue;
+            const matchingUpdatedTask = updatedTasks.find(t => t.id === lp.task_id);
+            if (!matchingUpdatedTask) continue;
+
+            const stillOverlaps = isTaskOverlappingWeek({
+              startDate: matchingUpdatedTask.startDate,
+              endDate: matchingUpdatedTask.endDate
+            }, lp.week);
+
+            const hasProgressOrReason = hasPlanActualProgressOrReason({
+              ...lp,
+              currentProgress: lp.current_progress,
+              expectedProgress: lp.expected_progress,
+              taskName: lp.task_name,
+              projectId: lp.project_id,
+              taskId: lp.task_id,
+            });
+
+            if (!stillOverlaps && !hasProgressOrReason) {
+              const targetWeek = getWeekForDate(matchingUpdatedTask.startDate);
+              const hasExisting = linkedPlans.some(p => p.task_id === lp.task_id && p.week === targetWeek && p.id !== lp.id);
+              if (hasExisting) {
+                await supabase.from('weekly_plans').delete().eq('id', lp.id);
+              } else {
+                await supabase.from('weekly_plans').update({ week: targetWeek, week_label: targetWeek }).eq('id', lp.id);
+              }
+            }
+          }
+        }
+      } catch (leanErr) {
+        console.error('[useReschedule] Error syncing weekly plans:', leanErr);
       }
 
       onTasksUpdated(updatedTasks);
