@@ -49,6 +49,9 @@ const COLOR_SLATE_500: [number, number, number] = [100, 116, 139];
 const COLOR_SLATE_200: [number, number, number] = [226, 232, 240];
 const COLOR_SLATE_100: [number, number, number] = [241, 245, 249];
 const COLOR_SLATE_50: [number, number, number] = [248, 250, 252];
+const COLOR_RED_TEXT: [number, number, number] = [185, 28, 28]; // red-700
+const COLOR_RED_BG: [number, number, number] = [254, 242, 242]; // red-50
+const COLOR_RED_BORDER: [number, number, number] = [254, 202, 202]; // red-200
 
 const DONUT_COLORS = [
   '#0f4c5c', // Buddy Teal
@@ -155,6 +158,7 @@ interface StageTableRowMeta {
   code?: string;
   title?: string;
   notes?: string;
+  isZero?: boolean;
 }
 
 /**
@@ -802,6 +806,12 @@ export function exportBudgetToPdf(project: BudgetProject, options: BudgetPdfOpti
           hookData.cell.styles.textColor = [255, 255, 255];
           hookData.cell.styles.fontStyle = 'bold';
           hookData.cell.styles.fontSize = isLandscape ? 7.8 : 7;
+        } else if (hookData.section === 'body' && hookData.row.index < stageStats.length) {
+          const st = stageStats[hookData.row.index];
+          if (st && st.displayTotal <= 0) {
+            hookData.cell.styles.fillColor = COLOR_RED_BG;
+            hookData.cell.styles.textColor = COLOR_RED_TEXT;
+          }
         }
       },
     });
@@ -958,7 +968,39 @@ export function exportBudgetToPdf(project: BudgetProject, options: BudgetPdfOpti
     doc.setDrawColor(...COLOR_TEAL);
     doc.setLineWidth(0.5);
     doc.line(marginX, currentY + 2, pageWidth - marginX, currentY + 2);
-    currentY += 8;
+    currentY += 6;
+
+    // Conta itens com valor zerado para exibir legenda visual clara ao cliente
+    let zeroItemsCount = 0;
+    project.stages.forEach((st) => {
+      getAllStageItems(st).forEach((it) => {
+        const val = getEffectiveItemUnitCost(it) * (it.quantity || 0);
+        if (val <= 0) zeroItemsCount++;
+      });
+    });
+
+    if (zeroItemsCount > 0) {
+      const legendH = 8;
+      doc.setFillColor(...COLOR_RED_BG);
+      doc.setDrawColor(...COLOR_RED_BORDER);
+      doc.setLineWidth(0.25);
+      doc.roundedRect(marginX, currentY, contentWidth, legendH, 1.5, 1.5, 'FD');
+
+      doc.setFillColor(...COLOR_RED_TEXT);
+      doc.roundedRect(marginX + 3, currentY + 2.4, 3.2, 3.2, 0.6, 0.6, 'F');
+
+      doc.setFontSize(7.6);
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(...COLOR_RED_TEXT);
+      doc.text(
+        `Atenção: ${zeroItemsCount} item(ns) destacado(s) em vermelho consta(m) no escopo com valor zerado (aguardando definição ou orçamento).`,
+        marginX + 8.5,
+        currentY + 5.2
+      );
+      currentY += legendH + 4;
+    } else {
+      currentY += 2;
+    }
 
     const headRow =
       priceMode === 'both'
@@ -1048,9 +1090,9 @@ export function exportBudgetToPdf(project: BudgetProject, options: BudgetPdfOpti
         const effectiveBdi = getEffectiveItemBdi(item, bdiRate);
         const unitSelling = unitDirect * (1 + effectiveBdi / 100);
         const itemSelling = itemDirect * (1 + effectiveBdi / 100);
+        const isZeroValue = (priceMode === 'cost' ? itemDirect : itemSelling) <= 0;
 
-        const refTag = item.sinapiCode ? ` [Ref: ${item.sinapiCode}]` : '';
-        const mainText = `${item.code}   ${item.description}${refTag}`;
+        const mainText = `${item.code}   ${item.description}`;
         const notesText = item.notes && item.notes.trim() ? item.notes.trim() : '';
         const fullItemText = notesText ? `${mainText}\n       ${notesText}` : mainText;
         const qtyWithUnit = `${formatNumber(q, 2)} ${(item.unit || '').toUpperCase()}`.trim();
@@ -1083,8 +1125,9 @@ export function exportBudgetToPdf(project: BudgetProject, options: BudgetPdfOpti
         rowMeta.push({
           type: 'item',
           code: item.code,
-          title: `${item.description}${refTag}`,
+          title: item.description,
           notes: notesText || undefined,
+          isZero: isZeroValue,
         });
 
         // Insumos da composição (opcional)
@@ -1199,6 +1242,13 @@ export function exportBudgetToPdf(project: BudgetProject, options: BudgetPdfOpti
             hookData.cell.styles.fontStyle = 'bold';
             hookData.cell.styles.lineColor = COLOR_TEAL;
             hookData.cell.styles.lineWidth = { bottom: 0.35, top: 0.2, left: 0, right: 0 };
+          } else if (m.type === 'item' && m.isZero) {
+            hookData.cell.styles.fillColor = COLOR_RED_BG;
+            hookData.cell.styles.textColor = COLOR_RED_TEXT;
+            hookData.cell.styles.lineColor = COLOR_RED_BORDER;
+            if (hookData.column.index >= (priceMode === 'both' ? 5 : 2)) {
+              hookData.cell.styles.fontStyle = 'bold';
+            }
           } else if (m.type === 'composition') {
             hookData.cell.styles.fillColor = COLOR_SLATE_50;
             hookData.cell.styles.textColor = COLOR_SLATE_500;
