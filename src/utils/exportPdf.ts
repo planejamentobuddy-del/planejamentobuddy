@@ -733,7 +733,7 @@ export function exportBudgetToPdf(project: BudgetProject, options: BudgetPdfOpti
       'Mão de Obra',
       'Material',
       'Equipamento',
-      'Outros',
+      'Terceirizados',
       useSellingInBreakdown ? 'Preço Total' : 'Custo Total',
       '% Obra',
     ];

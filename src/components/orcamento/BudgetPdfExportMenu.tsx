@@ -294,7 +294,7 @@ export function BudgetPdfExportMenu({
                       </span>
                     </div>
                     <p className="text-[11px] text-muted-foreground leading-snug">
-                      Capa + Tabela consolidada por Etapa e m² (M.O., Material, Equip., Outros) + Gráfico + Observações.
+                      Capa + Tabela consolidada por Etapa e m² (M.O., Material, Equip., Terceirizados) + Gráfico + Observações.
                     </p>
                   </button>
 
