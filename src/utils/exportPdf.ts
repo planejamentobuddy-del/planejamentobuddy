@@ -968,39 +968,7 @@ export function exportBudgetToPdf(project: BudgetProject, options: BudgetPdfOpti
     doc.setDrawColor(...COLOR_TEAL);
     doc.setLineWidth(0.5);
     doc.line(marginX, currentY + 2, pageWidth - marginX, currentY + 2);
-    currentY += 6;
-
-    // Conta itens com valor zerado para exibir legenda visual clara ao cliente
-    let zeroItemsCount = 0;
-    project.stages.forEach((st) => {
-      getAllStageItems(st).forEach((it) => {
-        const val = getEffectiveItemUnitCost(it) * (it.quantity || 0);
-        if (val <= 0) zeroItemsCount++;
-      });
-    });
-
-    if (zeroItemsCount > 0) {
-      const legendH = 8;
-      doc.setFillColor(...COLOR_RED_BG);
-      doc.setDrawColor(...COLOR_RED_BORDER);
-      doc.setLineWidth(0.25);
-      doc.roundedRect(marginX, currentY, contentWidth, legendH, 1.5, 1.5, 'FD');
-
-      doc.setFillColor(...COLOR_RED_TEXT);
-      doc.roundedRect(marginX + 3, currentY + 2.4, 3.2, 3.2, 0.6, 0.6, 'F');
-
-      doc.setFontSize(7.6);
-      doc.setFont('helvetica', 'bold');
-      doc.setTextColor(...COLOR_RED_TEXT);
-      doc.text(
-        `Atenção: ${zeroItemsCount} item(ns) destacado(s) em vermelho consta(m) no escopo com valor zerado (aguardando definição ou orçamento).`,
-        marginX + 8.5,
-        currentY + 5.2
-      );
-      currentY += legendH + 4;
-    } else {
-      currentY += 2;
-    }
+    currentY += 8;
 
     const headRow =
       priceMode === 'both'
