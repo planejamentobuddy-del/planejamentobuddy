@@ -464,13 +464,21 @@ function BudgetItemRow({
         <p className="font-medium text-foreground text-xs leading-snug">
           {item.description}
         </p>
-        {item.composition && item.composition.length > 0 && (
+        {item.composition && item.composition.length > 0 ? (
           <button
             type="button"
             onClick={() => onOpenComposition(item)}
-            className="inline-flex items-center gap-1 text-[10px] text-primary hover:underline mt-0.5 font-medium"
+            className="inline-flex items-center gap-1 text-[10px] text-primary hover:underline mt-0.5 font-medium w-fit"
           >
-            <Layers className="w-3 h-3" /> Ver Composição CPU ({item.composition.length} insumos)
+            <Layers className="w-3 h-3" /> Editar Composição CPU ({item.composition.length} insumos)
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => onOpenComposition(item)}
+            className="inline-flex items-center gap-1 text-[10px] text-muted-foreground hover:text-primary hover:underline mt-0.5 font-medium w-fit opacity-70 group-hover/item:opacity-100 transition-opacity"
+          >
+            <Layers className="w-3 h-3" /> + Composição CPU (adicionar insumos)
           </button>
         )}
 
@@ -525,7 +533,7 @@ function BudgetItemRow({
           size="icon"
           onClick={() => onOpenComposition(item)}
           className="h-7 w-7 text-muted-foreground hover:text-primary"
-          title="Ver Composição Detalhada"
+          title="Abrir / Editar Composição CPU (adicionar insumos)"
         >
           <Layers className="w-3.5 h-3.5" />
         </Button>
