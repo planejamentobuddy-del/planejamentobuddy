@@ -218,15 +218,25 @@ export function getProjectProgress(tasks: Task[]): number {
 
 export function getProjectStatus(tasks: Task[]): 'ok' | 'warning' | 'danger' {
   if (tasks.length === 0) return 'ok';
-  const delayed = tasks.filter(t => t.status === 'delayed').length;
-  const ratio = delayed / tasks.length;
-  if (ratio > 0.3) return 'danger';
-  if (ratio > 0.1) return 'warning';
-  // Check if any task is past due
+
+  // Considera apenas tarefas folha (subetapas), ignorando etapas pai agrupadoras
+  const parentIds = new Set(tasks.filter(t => t.parentId).map(t => t.parentId!));
+  const leaves = tasks.filter(t => !parentIds.has(t.id));
+  if (leaves.length === 0) return 'ok';
+
   const now = new Date().toISOString().split('T')[0];
-  const overdue = tasks.filter(t => t.endDate < now && t.percentComplete < 100).length;
-  if (overdue > tasks.length * 0.3) return 'danger';
-  if (overdue > 0) return 'warning';
+
+  // Uma tarefa só conta como atrasada se não estiver 100% concluída e sua data de término já tiver passado
+  const delayed = leaves.filter(
+    t => t.percentComplete < 100 && (
+      (t.endDate && t.endDate < now) ||
+      (t.status === 'delayed' && (!t.endDate || t.endDate < now))
+    )
+  ).length;
+
+  const ratio = delayed / leaves.length;
+  if (ratio > 0.3) return 'danger';
+  if (delayed > 0) return 'warning';
   return 'ok';
 }
 
