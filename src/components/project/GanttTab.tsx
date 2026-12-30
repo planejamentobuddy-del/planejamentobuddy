@@ -389,8 +389,12 @@ export default function GanttTab({ project }: { project: Project }) {
 
     toast.loading('Gerando PDF do cronograma completo... (Isso pode levar alguns segundos)', { id: 'pdf-export' });
     try {
+      const approxWidth = Math.max(el.scrollWidth, el.clientWidth, 1200);
+      const approxHeight = Math.max(el.scrollHeight, el.clientHeight, 600);
+      const renderScale = approxWidth * approxHeight > 4_000_000 ? 1.25 : 1.5;
+
       const canvas = await html2canvas(el, {
-        scale: 2,
+        scale: renderScale,
         useCORS: true,
         backgroundColor: '#ffffff',
         onclone: (doc) => {
@@ -451,30 +455,30 @@ export default function GanttTab({ project }: { project: Project }) {
         }
       });
 
-      const imgData = canvas.toDataURL('image/png');
-      
+      const imgData = canvas.toDataURL('image/jpeg', 0.84);
+
       // Calculate real PDF dimensions based on CSS pixels (assuming 96 dpi -> 1px = ~0.264583 mm)
-      // Since scale = 2, CSS inner width = canvas.width / 2
       const pxToMm = 0.2645833333;
-      const cssWidth = canvas.width / 2;
-      const cssHeight = canvas.height / 2;
-      
+      const cssWidth = canvas.width / renderScale;
+      const cssHeight = canvas.height / renderScale;
+
       const widthMm = cssWidth * pxToMm;
       const heightMm = cssHeight * pxToMm;
-      
+
       const marginMm = 10;
       const titleHeightMm = 15;
-      
-      // Creates a dynamic "Giant" custom page size exactly fitting the full continuous graph
+
+      // Creates a dynamic custom page size fitting the full continuous graph with stream compression
       const pdf = new jsPDF({
-        orientation: widthMm > heightMm ? 'landscape' : 'portrait', 
+        orientation: widthMm > heightMm ? 'landscape' : 'portrait',
         unit: 'mm',
-        format: [widthMm + (marginMm * 2), heightMm + (marginMm * 2) + titleHeightMm]
+        format: [widthMm + (marginMm * 2), heightMm + (marginMm * 2) + titleHeightMm],
+        compress: true,
       });
 
       pdf.setFontSize(16);
       pdf.text(`Cronograma Completo: ${project.name}`, marginMm, marginMm + 6);
-      pdf.addImage(imgData, 'PNG', marginMm, marginMm + titleHeightMm, widthMm, heightMm);
+      pdf.addImage(imgData, 'JPEG', marginMm, marginMm + titleHeightMm, widthMm, heightMm, 'gantt-visual', 'FAST');
       
       pdf.save(`Cronograma_${project.name}_Completo.pdf`);
       toast.success('Cronograma Completo exportado com sucesso!', { id: 'pdf-export' });

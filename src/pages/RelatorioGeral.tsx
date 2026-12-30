@@ -13,7 +13,22 @@ export default function RelatorioGeral() {
     return <div className="p-8 text-center">Carregando relatório...</div>;
   }
 
-  const activeProjects = projects.filter(p => p.status !== 'archived');
+  const rawActiveProjects = projects.filter(p => p.status !== 'archived');
+  const activeProjects = (() => {
+    try {
+      const saved = localStorage.getItem('buddy_project_order');
+      if (!saved) return rawActiveProjects;
+      const order: string[] = JSON.parse(saved);
+      const orderMap = new Map(order.map((id, i) => [id, i]));
+      return [...rawActiveProjects].sort((a, b) => {
+        const ia = orderMap.has(a.id) ? orderMap.get(a.id)! : 9999;
+        const ib = orderMap.has(b.id) ? orderMap.get(b.id)! : 9999;
+        return ia - ib;
+      });
+    } catch {
+      return rawActiveProjects;
+    }
+  })();
   const activeTasks = tasks.filter(t => activeProjects.some(p => p.id === t.projectId));
   const generalProgress = getProjectProgress(activeTasks);
 

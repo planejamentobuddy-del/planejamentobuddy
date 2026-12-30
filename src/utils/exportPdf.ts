@@ -190,7 +190,7 @@ function renderDonutChartDataUrl(
   const visibleLegend = sortedForLegend.slice(0, maxLegendItems);
   const remainingLegendCount = sortedForLegend.length - visibleLegend.length;
 
-  const scale = 3; // Alta nitidez (DPI)
+  const scale = 2; // Alta nitidez com tamanho compacto no PDF
   const width = 760;
   const height = 270;
   const canvas = document.createElement('canvas');
@@ -302,7 +302,7 @@ function renderDonutChartDataUrl(
     );
   }
 
-  return canvas.toDataURL('image/png');
+  return canvas.toDataURL('image/jpeg', 0.88);
 }
 
 export function exportBudgetToPdf(project: BudgetProject, options: BudgetPdfOptions = {}) {
@@ -329,6 +329,7 @@ export function exportBudgetToPdf(project: BudgetProject, options: BudgetPdfOpti
     orientation: resolvedOrientation,
     unit: 'mm',
     format: 'a4',
+    compress: true,
   });
 
   const pageWidth = doc.internal.pageSize.getWidth();
@@ -837,7 +838,7 @@ export function exportBudgetToPdf(project: BudgetProject, options: BudgetPdfOpti
         doc.setDrawColor(...COLOR_SLATE_200);
         doc.setLineWidth(0.25);
         doc.roundedRect(imgX - 1, currentY, imgW + 2, imgH + 2, 2, 2, 'S');
-        doc.addImage(chartImg, 'PNG', imgX, currentY + 1, imgW, imgH);
+        doc.addImage(chartImg, 'JPEG', imgX, currentY + 1, imgW, imgH, 'budget-donut-chart', 'FAST');
         currentY += imgH + 8;
       }
     }

@@ -60,7 +60,7 @@ export const exportToPdf = (
   }
 ) => {
   const orientation = options?.orientation || 'portrait';
-  const doc = new jsPDF(orientation, 'mm', 'a4');
+  const doc = new jsPDF({ orientation, unit: 'mm', format: 'a4', compress: true });
   
   const pageWidth = doc.internal.pageSize.width;
   
@@ -179,7 +179,7 @@ export const exportHierarchicalToPdf = (
   }
 ) => {
   const orientation = options?.orientation ?? 'landscape';
-  const doc = new jsPDF(orientation, 'mm', 'a4');
+  const doc = new jsPDF({ orientation, unit: 'mm', format: 'a4', compress: true });
   const pageWidth = doc.internal.pageSize.width;
 
   // ── Cabeçalho ──────────────────────────────────────────────────────────────

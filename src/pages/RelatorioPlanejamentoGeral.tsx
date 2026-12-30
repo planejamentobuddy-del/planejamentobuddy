@@ -1,9 +1,9 @@
-import { useState } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useProjects } from '@/hooks/useProjects';
 import { getProjectProgress } from '@/types/project';
 import { Button } from '@/components/ui/button';
-import { Printer, ArrowLeft, Building2 } from 'lucide-react';
+import { Printer, ArrowLeft, Building2, SlidersHorizontal, GripVertical, ArrowUp, ArrowDown, CheckSquare, Square } from 'lucide-react';
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
@@ -39,6 +39,43 @@ export default function RelatorioPlanejamentoGeral() {
   const navigate = useNavigate();
 
   const [onlyMaster, setOnlyMaster] = useState(false);
+  const [showOrganizer, setShowOrganizer] = useState(false);
+  const [hiddenIds, setHiddenIds] = useState<Set<string>>(new Set());
+  const [pageBreakPerBlock, setPageBreakPerBlock] = useState(true);
+  const [blockOrder, setBlockOrder] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem('buddy_project_order');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [dragOverId, setDragOverId] = useState<string | null>(null);
+  const dragSourceId = useRef<string | null>(null);
+
+  const rawActiveProjects = projects.filter(p => p.status !== 'archived');
+
+  useEffect(() => {
+    if (rawActiveProjects.length === 0) return;
+    setBlockOrder(prev => {
+      const ids = rawActiveProjects.map(p => p.id);
+      const idSet = new Set(ids);
+      const kept = prev.filter(id => idSet.has(id));
+      const missing = ids.filter(id => !kept.includes(id));
+      const merged = [...kept, ...missing];
+      if (merged.length === prev.length && merged.every((id, i) => id === prev[i])) return prev;
+      return merged;
+    });
+  }, [rawActiveProjects.length, projects]);
+
+  const persistOrder = (next: string[]) => {
+    setBlockOrder(next);
+    try {
+      localStorage.setItem('buddy_project_order', JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  };
 
   if (loading) {
     return (
@@ -50,7 +87,57 @@ export default function RelatorioPlanejamentoGeral() {
     );
   }
 
-  const activeProjects = projects.filter(p => p.status !== 'archived');
+  const orderedActiveProjects = (() => {
+    if (blockOrder.length === 0) return rawActiveProjects;
+    const orderMap = new Map(blockOrder.map((id, i) => [id, i]));
+    return [...rawActiveProjects].sort((a, b) => {
+      const ia = orderMap.has(a.id) ? orderMap.get(a.id)! : 9999;
+      const ib = orderMap.has(b.id) ? orderMap.get(b.id)! : 9999;
+      return ia - ib;
+    });
+  })();
+
+  const activeProjects = orderedActiveProjects.filter(p => !hiddenIds.has(p.id));
+
+  const moveBlock = (id: string, dir: -1 | 1) => {
+    const ids = orderedActiveProjects.map(p => p.id);
+    const idx = ids.indexOf(id);
+    const target = idx + dir;
+    if (idx === -1 || target < 0 || target >= ids.length) return;
+    const next = [...ids];
+    [next[idx], next[target]] = [next[target], next[idx]];
+    persistOrder(next);
+  };
+
+  const handleDrop = (overId: string) => {
+    const srcId = dragSourceId.current;
+    if (!srcId || srcId === overId) {
+      setDragOverId(null);
+      return;
+    }
+    const ids = orderedActiveProjects.map(p => p.id);
+    const srcIdx = ids.indexOf(srcId);
+    const overIdx = ids.indexOf(overId);
+    if (srcIdx === -1 || overIdx === -1) {
+      setDragOverId(null);
+      return;
+    }
+    const next = [...ids];
+    next.splice(srcIdx, 1);
+    next.splice(overIdx, 0, srcId);
+    persistOrder(next);
+    setDragOverId(null);
+    dragSourceId.current = null;
+  };
+
+  const toggleBlock = (id: string) => {
+    setHiddenIds(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
 
   // Build per-project task data
   const projectData = activeProjects.map(p => {
@@ -153,17 +240,9 @@ export default function RelatorioPlanejamentoGeral() {
   });
 
   // Global summary
-  const totalTasks = tasks.filter(t => activeProjects.some(p => p.id === t.projectId)).length;
-  const leafTasksAll = (() => {
-    const all = tasks.filter(t => activeProjects.some(p => p.id === t.projectId));
-    const parentIds = new Set(all.filter(t => t.parentId).map(t => t.parentId!));
-    return all.filter(t => !parentIds.has(t.id));
-  })();
-  const overallProgress = (() => {
-    const totalDur = leafTasksAll.reduce((s, t) => s + Math.max(1, t.duration), 0);
-    const wSum     = leafTasksAll.reduce((s, t) => s + t.percentComplete * Math.max(1, t.duration), 0);
-    return totalDur > 0 ? Math.round(wSum / totalDur) : 0;
-  })();
+  const activeProjectTasks = tasks.filter(t => activeProjects.some(p => p.id === t.projectId));
+  const totalTasks = activeProjectTasks.length;
+  const overallProgress = getProjectProgress(activeProjectTasks);
 
   const emissionDate = new Date().toLocaleDateString('pt-BR');
   const emissionTs   = new Date().toLocaleString('pt-BR');
@@ -178,19 +257,18 @@ export default function RelatorioPlanejamentoGeral() {
           table { width: 100%; border-collapse: collapse; font-size: 9px; }
           th, td { border: 1px solid #e2e8f0; padding: 3px 6px; }
           .stage-row { background-color: #EFF6FF !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-          .project-section { page-break-before: always; }
-          .project-section:first-child { page-break-before: avoid; }
+          ${pageBreakPerBlock ? '.project-section { page-break-before: always; break-before: page; } .project-section:first-child { page-break-before: avoid; break-before: avoid; }' : '.project-section { break-inside: avoid; page-break-inside: avoid; }'}
           @page { margin: 12mm; size: A4 landscape; }
         }
       `}</style>
 
       {/* ── Non-print top bar ── */}
-      <div className="no-print border-b bg-card py-4 px-6 sticky top-0 z-50 shadow-sm flex items-center justify-between print:hidden">
+      <div className="no-print border-b bg-card py-4 px-6 sticky top-0 z-50 shadow-sm flex items-center justify-between flex-wrap gap-3 print:hidden">
         <Button variant="ghost" onClick={() => navigate('/')} className="gap-2">
           <ArrowLeft className="w-4 h-4" /> Voltar
         </Button>
         <span className="font-semibold text-slate-700">Relatório de Planejamento — Todas as Obras Ativas</span>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
           <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600, color: '#475569', cursor: 'pointer' }}>
             <input
               type="checkbox"
@@ -201,14 +279,75 @@ export default function RelatorioPlanejamentoGeral() {
             Apenas Tarefas Mestres
           </label>
 
-          <Button onClick={() => window.print()} className="gap-2">
-            <Printer className="w-4 h-4" /> Imprimir Relatório
+          <Button
+            variant="outline"
+            onClick={() => setShowOrganizer(v => !v)}
+            className="gap-2"
+          >
+            <SlidersHorizontal className="w-4 h-4" /> Organizar Blocos
+          </Button>
+
+          <Button onClick={() => window.print()} className="gap-2" disabled={activeProjects.length === 0}>
+            <Printer className="w-4 h-4" /> Imprimir / PDF
           </Button>
         </div>
       </div>
 
       {/* ── Printable content ── */}
       <div className="max-w-[1400px] mx-auto p-8 print:p-0 print:m-0 bg-white min-h-screen text-slate-900">
+
+        {/* ── Block organizer (non-print) ── */}
+        {showOrganizer && orderedActiveProjects.length > 0 && (
+          <div className="no-print" style={{ background: '#F8FAFC', border: '1px solid #CBD5E1', borderRadius: 12, padding: '14px 18px', marginBottom: 24 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
+              <div style={{ fontSize: 13, fontWeight: 800, color: '#1E3A8A' }}>
+                Organizar por Bloco (HTML e PDF) — arraste ou use as setas para reordenar
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600, color: '#334155', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={pageBreakPerBlock}
+                    onChange={(e) => setPageBreakPerBlock(e.target.checked)}
+                    style={{ width: 14, height: 14, cursor: 'pointer' }}
+                  />
+                  1 bloco por página no PDF
+                </label>
+                <button type="button" onClick={() => setHiddenIds(new Set())} style={{ fontSize: 11, fontWeight: 700, color: '#2563EB', background: '#EFF6FF', border: '1px solid #BFDBFE', borderRadius: 6, padding: '4px 8px', cursor: 'pointer' }}>Todos</button>
+                <button type="button" onClick={() => setHiddenIds(new Set(rawActiveProjects.map(p => p.id)))} style={{ fontSize: 11, fontWeight: 700, color: '#64748B', background: '#F1F5F9', border: '1px solid #E2E8F0', borderRadius: 6, padding: '4px 8px', cursor: 'pointer' }}>Limpar</button>
+              </div>
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              {orderedActiveProjects.map((p, idx) => {
+                const isVis = !hiddenIds.has(p.id);
+                return (
+                  <div
+                    key={p.id}
+                    draggable
+                    onDragStart={() => { dragSourceId.current = p.id; }}
+                    onDragOver={(e) => { e.preventDefault(); if (dragSourceId.current !== p.id) setDragOverId(p.id); }}
+                    onDrop={() => handleDrop(p.id)}
+                    onDragEnd={() => { setDragOverId(null); dragSourceId.current = null; }}
+                    style={{
+                      display: 'flex', alignItems: 'center', gap: 6, padding: '5px 9px', borderRadius: 9,
+                      border: dragOverId === p.id ? '2px solid #2563EB' : isVis ? '1px solid #93C5FD' : '1px dashed #CBD5E1',
+                      background: isVis ? '#EFF6FF' : 'white', opacity: isVis ? 1 : 0.55, cursor: 'grab'
+                    }}
+                  >
+                    <GripVertical size={13} color="#64748B" />
+                    <span style={{ fontSize: 10, fontWeight: 800, color: '#1E40AF', background: 'white', border: '1px solid #BFDBFE', borderRadius: 5, padding: '1px 5px' }}>{idx + 1}</span>
+                    <button type="button" onClick={() => toggleBlock(p.id)} style={{ display: 'flex', alignItems: 'center', gap: 5, border: 'none', background: 'transparent', cursor: 'pointer', fontSize: 12, fontWeight: 700, color: '#0F172A', padding: 0 }}>
+                      {isVis ? <CheckSquare size={14} color="#2563EB" /> : <Square size={14} color="#94A3B8" />}
+                      {p.name}
+                    </button>
+                    <button type="button" onClick={() => moveBlock(p.id, -1)} disabled={idx === 0} style={{ border: '1px solid #CBD5E1', background: 'white', borderRadius: 4, padding: '2px 3px', cursor: idx === 0 ? 'not-allowed' : 'pointer', opacity: idx === 0 ? 0.35 : 1 }}><ArrowUp size={11} /></button>
+                    <button type="button" onClick={() => moveBlock(p.id, 1)} disabled={idx === orderedActiveProjects.length - 1} style={{ border: '1px solid #CBD5E1', background: 'white', borderRadius: 4, padding: '2px 3px', cursor: idx === orderedActiveProjects.length - 1 ? 'not-allowed' : 'pointer', opacity: idx === orderedActiveProjects.length - 1 ? 0.35 : 1 }}><ArrowDown size={11} /></button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* ── Report header ── */}
         <div style={{ borderBottom: '2px solid #CBD5E1', paddingBottom: '20px', marginBottom: '24px', display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between' }}>
